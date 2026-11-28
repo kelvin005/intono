@@ -43,6 +43,21 @@ void main() {
     expect(calls[2].arguments, {'enabled': true, 'midiNote': 57, 'gain': 0.25});
   });
 
+  test('the debug audio export asks the platform for a WAV and reads "no" as null (release build, iOS)', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'debugExportAudio' ? 1.25 : null;
+    });
+    final a = MethodChannelAudio();
+    expect(await a.debugExportRunAudio('/cache/debug_runs/run.wav'), 1.25);
+    expect(calls.single.method, 'debugExportAudio');
+    expect(calls.single.arguments, {'path': '/cache/debug_runs/run.wav'});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async => throw MissingPluginException());
+    expect(await a.debugExportRunAudio('/x.wav'), isNull);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async => throw PlatformException(code: 'unimplemented'));
+    expect(await a.debugExportRunAudio('/x.wav'), isNull);
+  });
+
   test('a missing platform implementation reads as failure, not as a crash', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
     final a = MethodChannelAudio();

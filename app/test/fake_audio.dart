@@ -86,6 +86,16 @@ class FakeAudio implements AudioControl {
   @override
   Future<bool> replayPlaying() async => playing;
 
+  /// Debug export of the run's audio (ADR 0013 note): the paths asked for, and what the "native side" answers.
+  final exportedAudio = <String>[];
+  double? exportOffset = 0.5;
+
+  @override
+  Future<double?> debugExportRunAudio(String path) async {
+    exportedAudio.add(path);
+    return armed || calls.contains('freeze') ? exportOffset : null;
+  }
+
   @override
   Future<String> finishSoak() async {
     finishCalls++;

@@ -81,3 +81,27 @@ Kelechi wants replay in v1 without weakening it.
   - Dart: 12 review-screen lifecycle tests.
   - The "no file" check runs on the shared C++ on the host. The platform glue (Kotlin, Swift) only passes calls and never sees a
     sample.
+
+## Status note 2026-11-29: debug builds can keep a run's audio, on request (Kelechi)
+
+The decision above stands for every build the player installs: **release builds never write audio**, and nothing here is uploaded.
+For developer analysis (a note whose grade the phone and an offline pYIN disagree on) Kelechi asked for a way to get a run's audio off
+the phone. It exists only in **debug and profile builds** and only when asked for:
+
+- **Opt-in, off by default.** The Start screen of a debug or profile build has "Keep this run's audio (debug): off". The switch is off
+  again at every Start screen. Only with it on, and only after the run has ended (the ring is frozen for the review), the native shim
+  writes the ring (at most the last 60 s) to one mono 16-bit WAV in the app's cache folder `debug_runs`, and returns the engine-clock
+  time of its first sample so note times line up with it.
+- **Absent from release builds.** The writer is its own source file (`debug_wav.cpp`), linked into the Android library only when
+  CMake's `INTONO_DEBUG_AUDIO_EXPORT` is ON, which Gradle sets for every build type except `release`; the JNI entry point and the Kotlin
+  `DebugTools` and share provider live in `src/debug` and `src/profile`, and `src/release` holds a stub. CI builds the release APK and
+  fails if its native library, dex or manifest mention the export or the provider (and checks that the profile APK has them, so the
+  check cannot pass vacuously). In the Dart app the controls exist only when `kReleaseMode` is false.
+- **Nothing keeps it.** The folder is emptied at every Start screen. Sharing is the player's own tap on "Export run (debug)", which opens
+  the system share sheet with the run's JSON (per-note list, expected scale, settings) and, if it was kept, the WAV. The app has no
+  upload code and no new service or vendor.
+- iOS has no export of audio (the call answers "not implemented"); "Export run (debug)" shares the JSON where a share sheet exists, and
+  copies it to the clipboard where not.
+
+The "no file opened during a whole run, review and release" test of the ring (above) still runs on the portable core, which does not
+contain this code.

@@ -4,4 +4,12 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <application>
+        <!-- Debug and profile builds only (ADR 0013 note): serves the run exports of the cache folder debug_runs to the share sheet. -->
+        <provider
+            android:name=".DebugFileProvider"
+            android:authorities="com.example.intono.debugfiles"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
 </manifest>

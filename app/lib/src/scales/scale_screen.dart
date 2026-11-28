@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 
 import '../audio_control.dart';
+import '../debug_export.dart';
 import '../debug_screen.dart' show Disposable, EngineFactory;
 import '../engine_api.dart';
 import '../frame_poller.dart';
@@ -53,6 +56,7 @@ class ScaleScreen extends StatefulWidget {
     this.coach,
     this.speech,
     this.speakSummary,
+    this.debugExporter,
   });
 
   final AudioControl audio;
@@ -71,6 +75,10 @@ class ScaleScreen extends StatefulWidget {
   /// The spoken summary (ADR 0017): spoken after the run, once capture has ended (the microphone is off), if [speakSummary] says so.
   final SpeechControl? speech;
   final Future<bool> Function()? speakSummary;
+
+  /// Debug and profile builds only (ADR 0013 note): "Keep this run's audio" on the Start screen and "Export run (debug)" on the results.
+  /// Null in a release build, where neither exists.
+  final DebugRunExporter? debugExporter;
 
   @override
   State<ScaleScreen> createState() => _ScaleScreenState();
@@ -104,6 +112,12 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
   Grade? _live; // the colour of the note sounding now, from the frame stream, until its summary arrives
   ScaleSuggestion? _suggestion; // the run fits another octave or scale much better: "Switch?"
   bool _shifted = false; // the results are regraded at another octave: display only, never stored
+  // Debug and profile builds only (ADR 0013 note): off at every Start screen; the WAV is written when the run ends, only if turned on.
+  bool _keepAudio = false;
+  String? _keptWav;
+  double? _keptWavStart;
+  Future<void>? _keepFuture;
+  String _exportMessage = '';
   bool _restarted = false; // the player started the scale again: graded up to the restart
   bool _gateMissed = false; // notes were heard, but never the first note of the scale, steady: the run never began
   // Replay (ADR 0013): armed with each run; during review the session stays open (input paused) for playback.
@@ -157,6 +171,8 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
     if (!mounted) return;
     final ok = await widget.audio.start();
     if (!mounted) return;
+    await widget.debugExporter?.clear(); // last run's export and audio are gone
+    if (!mounted) return;
     if (!ok) {
       final err = await widget.audio.lastError();
       if (!mounted) return;
@@ -189,6 +205,11 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
       _shifted = false;
       _restarted = false;
       _gateMissed = false;
+      _keepAudio = false;
+      _keptWav = null;
+      _keptWavStart = null;
+      _keepFuture = null;
+      _exportMessage = '';
       _live = null;
       _phase = _Phase.ready;
     });
@@ -376,7 +397,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
   void _finish({bool keepReplay = true}) {
     if (_phase != _Phase.run) return;
     final result = _run!.result();
-    _stopCapture(keepReplay: keepReplay && (!result.notHeard || _run!.gateMissed)); // nothing heard: nothing to replay
+    _stopCapture(keepReplay: keepReplay && (!result.notHeard || _run!.gateMissed || _keepAudio)); // nothing heard: nothing to replay
     final ended = DateTime.now();
     final suggestion = (result.notHeard && !_run!.gateMissed) ? null : _run!.suggestion(widget.library);
     setState(() {
@@ -390,10 +411,66 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
       _declined = false;
       _phase = _Phase.results;
     });
+    if (_keepAudio && _reviewOpen) _keepFuture = _writeKeptAudio(); // debug builds, only if the player turned it on
     // "I didn't hear you play": no grade, no save, no tips, no heatmap. A bad run, or one that fits another octave or scale much better,
     // waits for the player's answer ("Switch?", "Save this run?").
     if (!result.notHeard && !result.badRun && !result.foreign && suggestion == null) _save(result, _runStarted, ended);
   }
+
+  static String _stamp(DateTime t) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${t.year}${two(t.month)}${two(t.day)}_${two(t.hour)}${two(t.minute)}${two(t.second)}';
+  }
+
+  /// Debug builds: the run's audio from the frozen ring to a WAV file (the ring is still released with the review as always).
+  Future<void> _writeKeptAudio() async {
+    final ex = widget.debugExporter;
+    final s = _scale;
+    if (ex == null || s == null) return;
+    final path = await ex.pathFor('run_${s.id}_${_stamp(_runStarted)}.wav');
+    final first = await widget.audio.debugExportRunAudio(path);
+    if (!mounted) return;
+    setState(() {
+      _keptWav = first == null ? null : path;
+      _keptWavStart = first;
+      if (first == null) _exportMessage = 'The audio could not be kept.';
+    });
+  }
+
+  /// "Export run (debug)": the per-note list, the expected scale and the settings as a JSON file, plus the WAV if it was kept, shared.
+  Future<void> _exportRun() async {
+    final ex = widget.debugExporter;
+    final run = _run, r = _result, s = _scale;
+    if (ex == null || run == null || r == null || s == null) return;
+    await _keepFuture;
+    final info = await widget.audio.info();
+    final jsonPath = await ex.pathFor('run_${s.id}_${_stamp(_runStarted)}.json');
+    final text = runExportText(buildRunExport(
+      scale: s,
+      result: r,
+      run: run,
+      config: widget.config,
+      startedAt: _runStarted,
+      endedAt: _runEnded,
+      audioInfo: info,
+      audioFile: _keptWav == null ? null : p.basename(_keptWav!),
+      audioStartS: _keptWavStart,
+      shifted: _shifted,
+    ));
+    await ex.writeText(jsonPath, text);
+    final shared = await ex.share([jsonPath, if (_keptWav != null) _keptWav!]);
+    if (!shared) await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) setState(() => _exportMessage = shared ? 'Run exported.' : 'No share sheet here: the run was copied to the clipboard.');
+  }
+
+  /// The debug controls of the results (debug and profile builds only).
+  List<Widget> _debugResultsControls() => widget.debugExporter == null
+      ? const []
+      : [
+          const SizedBox(height: 20),
+          AppButton(label: 'Export run (debug)', onTap: _exportRun),
+          if (_exportMessage.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_exportMessage)),
+        ];
 
   /// Regrades the same notes against the suggested octave or scale. A scale is a real run of that scale (saved if it is good); an
   /// octave is shown only: the string and finger data would be wrong for the notes played, so it never reaches the history.
@@ -532,6 +609,10 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
               _hearing(),
               if (_quiet) const Padding(padding: EdgeInsets.only(top: 8), child: Text("It's very quiet. Move the phone closer.")),
               const Spacer(),
+              if (widget.debugExporter != null) ...[
+                AppButton(label: "Keep this run's audio (debug): ${_keepAudio ? 'on' : 'off'}", onTap: () => setState(() => _keepAudio = !_keepAudio)),
+                const SizedBox(height: 12),
+              ],
               if (widget.config.countInSeconds > 0) ...[
                 AppButton(label: 'Count-in: ${_useCountIn ? 'on' : 'off'}', onTap: () => setState(() => _useCountIn = !_useCountIn)),
                 const SizedBox(height: 12),
@@ -615,6 +696,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
                 const SizedBox(height: 8),
                 AppButton(label: 'Switch', onTap: () => _switchTo(_suggestion!)),
               ],
+              ..._debugResultsControls(),
               const SizedBox(height: 24),
               AppButton(label: 'Play again', onTap: () => _open(r.scale)),
               const SizedBox(height: 12),
@@ -713,6 +795,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
                   ? AppButton(label: 'Stop playback', onTap: _stopPlayback)
                   : AppButton(label: 'Play the run', onTap: () => _playRun(r)),
             ],
+            ..._debugResultsControls(),
             const SizedBox(height: 20),
             AppButton(label: 'Play again', onTap: () => _open(r.scale.octaveShift != 0 ? _scale! : r.scale)),
             const SizedBox(height: 12),

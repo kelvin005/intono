@@ -31,6 +31,15 @@ else()
 endif()
 
 add_library(intono_shim_core STATIC src/audio_pump.cpp src/replay_ring.cpp src/bench.cpp src/soak.cpp src/pump_text.cpp)
+
+# Debug-only WAV export of a run (ADR 0013 note, Kelechi 2026-11-29). The code is its own library: the host tests always build it, but the
+# Android library links it (and compiles its JNI entry) only when INTONO_DEBUG_AUDIO_EXPORT is ON, which Gradle sets for every build
+# type except release. The default is OFF: nothing that writes audio exists in a release build.
+option(INTONO_DEBUG_AUDIO_EXPORT "Debug and profile builds only: let the app write a run's audio to a WAV file for analysis" OFF)
+add_library(intono_shim_debug_wav STATIC src/debug_wav.cpp)
+target_include_directories(intono_shim_debug_wav PUBLIC src)
+target_compile_options(intono_shim_debug_wav PRIVATE ${SHIM_WARN} ${SHIM_SAN})
+target_link_libraries(intono_shim_debug_wav PUBLIC intono_shim_core)
 target_include_directories(intono_shim_core PUBLIC src ${CMAKE_CURRENT_SOURCE_DIR}/../../dsp/src)   # dsp/src: engine_internal.hpp (inline mode, queue and probe, for the soak)
 target_compile_options(intono_shim_core PRIVATE ${SHIM_WARN} ${SHIM_SAN})
 target_link_libraries(intono_shim_core PUBLIC intono)
@@ -67,6 +76,10 @@ if(ANDROID)
   add_library(intono_android SHARED src/oboe_audio.cpp src/jni_bridge.cpp)
   target_compile_options(intono_android PRIVATE ${SHIM_WARN})
   target_link_libraries(intono_android PRIVATE intono_shim_core oboe::oboe log)
+  if(INTONO_DEBUG_AUDIO_EXPORT)
+    target_compile_definitions(intono_android PRIVATE INTONO_DEBUG_AUDIO_EXPORT=1)
+    target_link_libraries(intono_android PRIVATE intono_shim_debug_wav)
+  endif()
   # libintono is a static archive: keep the whole C API in the library (Dart looks the symbols up with dlsym) and export only
   # intono_*, the JNI entry points and JNI_OnLoad.
   set(INTONO_API_SYMS intono_create intono_process intono_read_frames intono_read_notes intono_set_tonic intono_set_expected intono_drone_set
@@ -86,9 +99,9 @@ if(INTONO_SHIM_BUILD_TESTS)
   FetchContent_MakeAvailable(googletest)
   enable_testing()
 
-  add_executable(intono_shim_tests tests/test_audio_pump.cpp tests/test_replay_ring.cpp tests/test_bench.cpp tests/test_soak.cpp tests/test_pump_text.cpp)
+  add_executable(intono_shim_tests tests/test_audio_pump.cpp tests/test_replay_ring.cpp tests/test_bench.cpp tests/test_soak.cpp tests/test_pump_text.cpp tests/test_debug_wav.cpp)
   target_compile_options(intono_shim_tests PRIVATE ${SHIM_WARN} ${SHIM_SAN})
-  target_link_libraries(intono_shim_tests PRIVATE intono_shim_core GTest::gtest_main)
+  target_link_libraries(intono_shim_tests PRIVATE intono_shim_core intono_shim_debug_wav GTest::gtest_main)
   add_test(NAME intono_shim_tests COMMAND intono_shim_tests)
 
   if(INTONO_BENCH_NOGUARD AND UNIX AND NOT APPLE AND NOT ANDROID AND NOT SHIM_SAN)

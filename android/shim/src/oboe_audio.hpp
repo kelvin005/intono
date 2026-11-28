@@ -39,6 +39,10 @@ class OboeSession {
   void replay_stop();
   void replay_release();
   bool replay_playing() const;
+#ifdef INTONO_DEBUG_AUDIO_EXPORT
+  // Debug and profile builds only (ADR 0013 note): writes the frozen ring to a WAV file; the engine-clock time of its first sample, or < 0.
+  double replay_export_wav(const char* path);
+#endif
   bool healthy() const { return !input_lost_.load(std::memory_order_acquire); }   // false after a disconnect: restart the session
   intono_engine* engine() const { return engine_; }
   std::string info();   // settings and timing text, never audio

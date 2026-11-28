@@ -62,6 +62,9 @@ class FlutterMainActivity : FlutterActivity() {
             "replayStop" -> { audio.replayStop(); result.success(null) }
             "replayRelease" -> { audio.replayRelease(); result.success(null) }
             "replayPlaying" -> result.success(audio.replayPlaying())
+            // developer tools (ADR 0013 note): real in debug and profile builds, "not implemented" in release (see DebugTools)
+            "debugExportAudio" -> DebugTools.exportAudio(audio, call.argument<String>("path") ?: "", result)
+            "debugShare" -> DebugTools.share(this, call.argument<List<String>>("paths") ?: emptyList(), result)
             "headphones" -> result.success(monitor.connected())
             "info" -> result.success(audio.info())
             "lastError" -> result.success(audio.lastError)

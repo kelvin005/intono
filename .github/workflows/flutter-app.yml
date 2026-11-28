@@ -147,6 +147,25 @@ jobs:
             [ $((a)) -ge 16384 ] || { echo "LOAD segment aligned to $a, need 0x4000"; exit 1; }
           done
           "$BIN/llvm-nm" -D --defined-only lib/arm64-v8a/libintono_android.so | awk '{print $3}' | grep -qx intono_bench_run || { echo "the shim does not export intono_bench_run"; exit 1; }
+      - name: Debug and profile builds carry the run-export tools; the release build carries none (ADR 0013 note)
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BIN="$SDK/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          # a positive control first: the profile (bench) APK has the native export and the provider
+          "$BIN/llvm-nm" -D --defined-only bench-apk/lib/arm64-v8a/libintono_android.so | grep -q Java_com_example_intono_DebugTools_nativeExportWav || { echo "the profile library lacks the debug export"; exit 1; }
+          grep -aq DebugFileProvider bench-apk/classes*.dex || { echo "the profile APK lacks the share provider"; exit 1; }
+          (cd app/android && ./gradlew --no-daemon --stacktrace :app:assembleRelease -Ptarget-platform=android-arm64)
+          APK=$(find app -name 'app-release*.apk' | head -1); echo "release APK: $APK"; [ -n "$APK" ]
+          mkdir -p release-apk && cd release-apk && unzip -q -o "../$APK"
+          if "$BIN/llvm-nm" -D --defined-only lib/arm64-v8a/libintono_android.so | grep -q 'DebugTools\|ExportWav'; then echo "the release library has the debug export"; exit 1; fi
+          if grep -aq 'write_debug_wav\|nativeExportWav' lib/arm64-v8a/libintono_android.so; then echo "the release library mentions the debug export"; exit 1; fi
+          if grep -aq DebugFileProvider classes*.dex; then echo "the release APK has the share provider"; exit 1; fi
+          python3 - <<'PY'
+          d = open("AndroidManifest.xml", "rb").read()
+          for needle in (b"debugfiles", "debugfiles".encode("utf-16le"), b"DebugFileProvider", "DebugFileProvider".encode("utf-16le")):
+              assert needle not in d, f"the release manifest mentions {needle!r}"
+          print("release APK: no debug export, no share provider")
+          PY
       - name: The ordinary debug APK must not carry the comparison library
         run: |
           if unzip -l app/build/app/outputs/flutter-apk/app-debug.apk | grep -q libintono_bench_noguard; then echo "libintono_bench_noguard.so is in the debug APK"; exit 1; fi

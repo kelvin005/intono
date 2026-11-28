@@ -44,6 +44,18 @@ android {
         }
     }
 
+    // ADR 0013 note (Kelechi, 2026-11-29): the debug WAV export of a run is compiled into the native library for every build type except
+    // release. A release library has no code that writes audio.
+    buildTypes.configureEach {
+        if (name != "release") {
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DINTONO_DEBUG_AUDIO_EXPORT=ON"
+                }
+            }
+        }
+    }
+
     buildFeatures {
         prefab = true
     }

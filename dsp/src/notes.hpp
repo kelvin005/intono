@@ -12,10 +12,14 @@
 // start is excluded (a legato step smears the pitch over ~4 frames), and so is any frame within kNbFrames of a boundary whose displayed vibrato centre is nearer the
 // neighbouring note than this note: the neighbour is the previous note's measured mean (for the head of a note) or
 // the next note's semitone (for its tail), this note is its own measured mean.
+// Octave outliers (ADR 0007 follow-up): a frame whose raw pitch is about 600 cents or more from the note's median (a YIN octave error
+// inside a note) is left out of the pitch statistics (mean, std, confidence), not out of frame_count or the frame stream. The median
+// comes from a 50-cent histogram kept per note, so it costs no allocation; with no such frame the sums are used untouched.
 // Allocation-free: fixed arrays, no heap, safe on the audio thread.
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace intono {
 
@@ -42,6 +46,9 @@ class NoteSegmenter {
   static constexpr int kEndSkip = 3;    // release smear at the end of a run
   static constexpr int kNbFrames = 16;  // frames next to a boundary checked against the neighbouring note
   static constexpr int kRing = 48;      // >= kMaxRewind + kNbFrames
+  static constexpr int kBins = 128;               // outlier histogram: 50-cent bins from -2000 to +4400 cents re 440 (clamped at the ends)
+  static constexpr double kBinCents = 50.0, kBinLow = -2000.0;
+  static constexpr int kOutlierBins = 12;         // 12 bins of 50 cents = 600 cents from the median bin
 
   // min_frames: shorter runs are discarded, and so is a note with no frame left for the pitch statistics.
   explicit NoteSegmenter(int min_frames) : min_(std::max(min_frames, 1)) {}
@@ -86,7 +93,37 @@ class NoteSegmenter {
     int n = 0;       // frames in the statistics
     int vib_n = 0;
     double ref = 0.0, s1 = 0.0, s2 = 0.0, conf = 0.0, vr = 0.0, vw = 0.0, t0 = 0.0, t1 = 0.0;
+    int hn[kBins] = {};                          // per 50-cent bin: frames in the statistics, and their sums (same units as s1, s2, conf)
+    double hs1[kBins] = {}, hs2[kBins] = {}, hconf[kBins] = {};
   };
+  struct Clean {                                // the statistics without the octave outliers
+    int n = 0;
+    double s1 = 0.0, s2 = 0.0, conf = 0.0;
+  };
+
+  static int bin_of(double c) {
+    const int b = static_cast<int>(std::floor((c - kBinLow) / kBinCents));
+    return std::clamp(b, 0, kBins - 1);
+  }
+
+  Clean clean() const {
+    Clean r{a_.n, a_.s1, a_.s2, a_.conf};
+    if (a_.n < 1) return r;
+    int acc = 0, med = 0;
+    for (int b = 0; b < kBins; ++b) {                 // the bin holding the median frame
+      acc += a_.hn[b];
+      if (2 * acc >= a_.n) { med = b; break; }
+    }
+    for (int b = 0; b < kBins; ++b) {
+      if (a_.hn[b] > 0 && std::abs(b - med) >= kOutlierBins) {
+        r.n -= a_.hn[b];
+        r.s1 -= a_.hs1[b];
+        r.s2 -= a_.hs2[b];
+        r.conf -= a_.hconf[b];
+      }
+    }
+    return r;
+  }
   struct Slot {
     NoteFrame f;
     bool counted = false;
@@ -98,6 +135,11 @@ class NoteSegmenter {
     a_.s1 += sign * d;
     a_.s2 += sign * d * d;
     a_.conf += sign * f.conf;
+    const int b = bin_of(f.c);
+    a_.hn[b] += static_cast<int>(sign);
+    a_.hs1[b] += sign * d;
+    a_.hs2[b] += sign * d * d;
+    a_.hconf[b] += sign * f.conf;
     if (f.vr > 0.0) {
       a_.vib_n += static_cast<int>(sign);
       a_.vr += sign * f.vr;
@@ -144,7 +186,8 @@ class NoteSegmenter {
     count_ -= rewind;
     head_ = (head_ - rewind + 2 * kRing) % kRing;
     if (rewind > 0 && count_ > 0) a_.t1 = at_newest(0).f.t;
-    const double own0 = a_.n > 0 ? a_.ref + a_.s1 / a_.n : 0.0;   // measured mean before the tail trim
+    const Clean c0 = clean();
+    const double own0 = c0.n > 0 ? a_.ref + c0.s1 / c0.n : 0.0;   // measured mean before the tail trim (octave outliers left out)
     for (int k = 0; k < kNbFrames && k < count_; ++k) {
       Slot& s = at_newest(k);
       const bool guard = at_boundary ? s.f.t > t_b - kGuardS : k < kEndSkip;   // 30 ms before a boundary / release trim at a run end
@@ -155,7 +198,8 @@ class NoteSegmenter {
       }
     }
     if (nb_valid_ && a_.n > 0) {       // head: centre nearer the previous note than this one (one refinement pass)
-      const double own = a_.ref + a_.s1 / a_.n;
+      const Clean c1 = clean();
+      const double own = c1.n > 0 ? a_.ref + c1.s1 / c1.n : a_.ref + a_.s1 / a_.n;
       for (int i = 0; i < kNbFrames && i < a_.n_all - kNbFrames; ++i) {   // not the frames the tail pass may have taken
         if (first_[i].counted && std::fabs(first_[i].f.ctr - prev_mean_) < std::fabs(first_[i].f.ctr - own)) {
           include(first_[i].f, -1.0);
@@ -166,15 +210,17 @@ class NoteSegmenter {
     open_ = false;
     count_ = 0;
     if (a_.n_all < min_ || a_.n < 1) return false;
-    const double mean = a_.s1 / a_.n;
+    const Clean cl = clean();
+    if (cl.n < 1) return false;
+    const double mean = cl.s1 / cl.n;
     out.t_start = a_.t0;
     out.t_end = a_.t1;
     out.mean_c = a_.ref + mean;
-    out.std_c = std::sqrt(std::max(0.0, a_.s2 / a_.n - mean * mean));
-    out.mean_conf = a_.conf / a_.n;
+    out.std_c = std::sqrt(std::max(0.0, cl.s2 / cl.n - mean * mean));
+    out.mean_conf = cl.conf / cl.n;
     out.frames = a_.n_all;
     // vibrato figures only if at least 30% of the frames in the statistics carried a vibrato reading
-    const bool vib = a_.vib_n > 0 && a_.vib_n * 10 >= a_.n * 3;
+    const bool vib = a_.vib_n > 0 && a_.vib_n * 10 >= cl.n * 3;
     out.vib_rate = vib ? a_.vr / a_.vib_n : 0.0;
     out.vib_width = vib ? a_.vw / a_.vib_n : 0.0;
     return true;

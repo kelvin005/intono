@@ -1,4 +1,7 @@
 #include "oboe_audio.hpp"
+#ifdef INTONO_DEBUG_AUDIO_EXPORT
+#include "debug_wav.hpp"
+#endif
 #include "pump_text.hpp"
 
 #include <android/log.h>
@@ -208,6 +211,14 @@ void OboeSession::replay_release() {
 }
 
 bool OboeSession::replay_playing() const { return pump_ && pump_->replay().playing(); }
+
+#ifdef INTONO_DEBUG_AUDIO_EXPORT
+double OboeSession::replay_export_wav(const char* path) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (!pump_ || !in_review_) return -1.0;   // only a frozen ring (a finished run, in review)
+  return write_debug_wav(pump_->replay(), path);
+}
+#endif
 
 std::string OboeSession::info() {
   std::lock_guard<std::mutex> lock(mu_);

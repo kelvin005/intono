@@ -73,6 +73,31 @@ class GradingConfig {
 
   static const supportedFormat = 1;
 
+  /// The thresholds as grading.json spells them (the debug export of a run records the settings it was graded with).
+  Map<String, Object> toJson() => {
+        'format': supportedFormat,
+        'grade_green_cents': greenCents,
+        'grade_yellow_cents': yellowCents,
+        'min_note_ms': minNoteMs,
+        'merge_gap_ms': mergeGapMs,
+        'merge_max_cents_diff': mergeMaxCentsDiff,
+        'neighbour_cents': neighbourCents,
+        'label_window_cents': labelWindowCents,
+        'min_heard_fraction': minHeardFraction,
+        'bad_run_fraction': badRunFraction,
+        'suggest_match_fraction': suggestMatchFraction,
+        'suggest_min_gain': suggestMinGain,
+        'count_in_seconds': countInSeconds,
+        'end_after_last_note_ms': endAfterLastNoteMs,
+        'end_after_silence_ms': endAfterSilenceMs,
+        'quiet_warn_ms': quietWarnMs,
+        'start_gate_ms': startGateMs,
+        'restart_progress_notes': restartProgressNotes,
+        'foreign_note_fraction': foreignFraction,
+        'foreign_min_notes': foreignMinNotes,
+        'far_note_semitones': farNoteSemitones,
+      };
+
   factory GradingConfig.fromJsonString(String text) {
     final j = jsonDecode(text) as Map<String, dynamic>;
     if (j['format'] != supportedFormat) throw FormatException('unsupported grading config format ${j['format']}');
