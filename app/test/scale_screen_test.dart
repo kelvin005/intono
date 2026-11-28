@@ -431,15 +431,15 @@ void main() {
     });
 
     testWidgets('a wrong note is named with its expected note, with no cents', (t) async {
-      await playAndStop(t, [n(64, 0, 0), for (var i = 1; i < 9; i++) n(g.notes[i].midi, 0, i * 0.6)]); // E4 where G3 was due, then 8 right
-      expect(find.textContaining('played E4, expected G3'), findsOneWidget);
+      await playAndStop(t, [n(55, 0, 0), n(64, 0, 0.6), for (var i = 2; i < 9; i++) n(g.notes[i].midi, 0, i * 0.6)]); // E4 where A3 was due
+      expect(find.textContaining('played E4, expected A3'), findsOneWidget);
       expect(find.textContaining('+0¢'), findsWidgets);
       expect(find.textContaining('1029'), findsNothing);
       expect(saved.length, 1);
     });
 
     testWidgets('more than half missed or wrong: results are shown, "Save this run?" is asked, nothing is saved until Save', (t) async {
-      await playAndStop(t, [for (var i = 0; i < 10; i++) n(73, 0, i * 0.6)]); // C#5, ten times
+      await playAndStop(t, [n(55, 0, 0), for (var i = 1; i < 10; i++) n(73, 0, i * 0.6)]); // G3, then C#5 nine times
       expect(find.textContaining('Save this run?'), findsOneWidget);
       expect(find.text("Don't save"), findsOneWidget);
       expect(saved, isEmpty);
@@ -451,7 +451,7 @@ void main() {
 
     testWidgets('"Don\'t save" keeps the run out of the history and out of the tips', (t) async {
       var coached = 0;
-      await playAndStop(t, [for (var i = 0; i < 10; i++) n(73, 0, i * 0.6)], coach: (r) async {
+      await playAndStop(t, [n(55, 0, 0), for (var i = 1; i < 10; i++) n(73, 0, i * 0.6)], coach: (r) async {
         coached++;
         return ['a tip'];
       });
@@ -541,26 +541,36 @@ void main() {
       await t.pump();
     }
 
+    /// 200 ms of steady G3 in the frame stream, one frame per poll: the start gate opens before any note summary arrives.
+    Future<void> openGate(WidgetTester t) async {
+      for (final ms in [0, 100, 250]) {
+        engine.queuedFrames.add(frame(t: ms / 1000, midi: 55, cents: 0));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
     testWidgets('live colour: during a note the glance view shows the pitch against the note due, before the note summary', (t) async {
       await startRun(t);
       expect(glance(t), ScaleColors.neutral);
-      engine.queuedFrames.add(frame(t: 0.1, midi: 55, cents: 3)); // G3 sounding, 3 cents sharp
+      await openGate(t);
+      engine.queuedFrames.add(frame(t: 0.3, midi: 55, cents: 3)); // G3 sounding, 3 cents sharp
       await t.pump(const Duration(milliseconds: 50));
       expect(glance(t), ScaleColors.green, reason: 'no note summary has arrived yet');
-      engine.queuedFrames.add(frame(t: 0.2, midi: 55, cents: 12));
+      engine.queuedFrames.add(frame(t: 0.35, midi: 55, cents: 12));
       await t.pump(const Duration(milliseconds: 50));
       expect(glance(t), ScaleColors.yellow);
-      engine.queuedFrames.add(frame(t: 0.3, midi: 55, cents: 30));
+      engine.queuedFrames.add(frame(t: 0.4, midi: 55, cents: 30));
       await t.pump(const Duration(milliseconds: 50));
       expect(glance(t), ScaleColors.red);
-      engine.queuedFrames.add(frame(t: 0.4, midi: 60, cents: 0)); // C4 where G3 is due: a wrong note is red at once
+      engine.queuedFrames.add(frame(t: 0.45, midi: 60, cents: 0)); // C4 where G3 is due: a wrong note is red at once
       await t.pump(const Duration(milliseconds: 50));
       expect(glance(t), ScaleColors.red);
     });
 
     testWidgets('the confirmed grade replaces the live colour when the note summary arrives; the next note is then compared with the next due', (t) async {
       await startRun(t);
-      engine.queuedFrames.add(frame(t: 0.1, midi: 55, cents: 30));
+      await openGate(t);
+      engine.queuedFrames.add(frame(t: 0.3, midi: 55, cents: 30));
       await t.pump(const Duration(milliseconds: 50));
       expect(glance(t), ScaleColors.red);
       engine.queuedFrames.add(frame(t: 0.5, voiced: false));
@@ -634,6 +644,89 @@ void main() {
       expect(audio.started, isFalse);
       expect(find.text('Choose a scale'), findsOneWidget);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+  });
+
+  group('start gate, restart and other instruments (Kelechi, 2026-11-29)', () {
+    Future<void> startRun(WidgetTester t) async {
+      await t.pumpWidget(screen());
+      await t.tap(find.text('G major, 1 octave'));
+      await t.pump();
+      await t.pump();
+      await t.tap(find.text('Start'));
+      await t.pump();
+      await t.pump();
+    }
+
+    testWidgets('speech before the first note leaves the screen neutral and does not start the run; the first steady G3 does', (t) async {
+      await startRun(t);
+      for (var i = 0; i < 6; i++) {
+        engine.queuedFrames.add(frame(t: i * 0.1, midi: 62 + i, cents: 5)); // a teacher talking: the pitch wanders
+        await t.pump(const Duration(milliseconds: 50));
+        expect(glance(t), ScaleColors.neutral);
+      }
+      engine.queuedNotes.addAll([n(70, 0, 0, ), n(62, 0, 0.5)]);
+      await t.pump(const Duration(milliseconds: 150));
+      expect(glance(t), ScaleColors.neutral);
+      // ten seconds of silence after speech only: the run is still waiting for the first note, it does not end
+      await t.pump(const Duration(seconds: 12));
+      expect(find.text('Stop'), findsOneWidget);
+      engine.queuedNotes.add(n(55, 1, 20));
+      await t.pump(const Duration(milliseconds: 150));
+      expect(glance(t), ScaleColors.green);
+    });
+
+    testWidgets('only speech played: the run never began, and the screen says which note it waited for', (t) async {
+      await startRun(t);
+      engine.queuedNotes.addAll([n(70, 0, 0), n(62, 0, 0.5), n(58, 0, 1.0)]);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.tap(find.text('Stop'));
+      await t.pump();
+      expect(find.textContaining("I didn't hear the first note, G3"), findsOneWidget);
+      expect(find.textContaining('%'), findsNothing);
+      expect(saved, isEmpty);
+    });
+
+    testWidgets('the scale played again from the tonic ends the run at the restart: "Run restarted. Graded up to the restart."', (t) async {
+      await startRun(t);
+      engine.queuedNotes.addAll([for (var i = 0; i < 8; i++) n(g.notes[i].midi, 0, i * 0.5)]);
+      await t.pump(const Duration(milliseconds: 150));
+      expect(find.text('Stop'), findsOneWidget);
+      engine.queuedNotes.addAll([n(55, 0, 10.0), n(57, 0, 10.5), n(59, 0, 11.0)]);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.pump();
+      expect(find.text('Stop'), findsNothing, reason: 'the run ended by itself at the restart');
+      expect(find.text('Run restarted. Graded up to the restart.'), findsOneWidget);
+      expect(find.text('🟢 8   🟡 0   🔴 7'), findsOneWidget);
+    });
+
+    testWidgets('other instruments: the hint is shown, the run is not saved unless the player says so', (t) async {
+      await startRun(t);
+      final scale = [for (var i = 0; i < g.notes.length; i++) n(g.notes[i].midi, 0, i * 0.5)];
+      final piano = [for (var i = 0; i < 7; i++) n(const [63, 73, 68][i % 3], 0, 20.0 + i)]; // D#4, C#5, G#4
+      engine.queuedNotes.addAll([...scale, ...piano]);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.tap(find.text('Stop'));
+      await t.pump();
+      await t.pump();
+      expect(find.text('Hearing other instruments? Play along with headphones so the mic only hears your violin.'), findsOneWidget);
+      expect(find.textContaining('Save this run?'), findsOneWidget);
+      expect(saved, isEmpty);
+      await t.tap(find.text('Save'));
+      await t.pump();
+      expect(saved.length, 1);
+    });
+
+    testWidgets('notes far outside the scale (F7, D#7) are not counted as extras and do not raise the hint', (t) async {
+      await startRun(t);
+      engine.queuedNotes.addAll([for (var i = 0; i < 8; i++) n(g.notes[i].midi, 0, i * 0.5), n(101, 0, 5.0), n(99, 0, 6.0)]);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.tap(find.text('Stop'));
+      await t.pump();
+      await t.pump();
+      expect(find.textContaining('Hearing other instruments?'), findsNothing);
+      expect(find.textContaining('extra notes'), findsNothing);
+      expect(saved.length, 1);
     });
   });
 }

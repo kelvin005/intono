@@ -381,4 +381,80 @@ void main() {
           (0.6, 0.3, 60.0, 0.25, 0.5));
     });
   });
+
+  group('other instruments and far-off notes (Kelechi, 2026-11-29)', () {
+    test('more than 30 % chromatic notes outside the scale is flagged; a clean run is not', () {
+      final clean = gradeScale(gMajor, play(gMajor), cfg);
+      expect(clean.foreign, isFalse);
+      // a piano under the violin: D#4, C#5, G#4 between the scale notes (none is a note of G major)
+      final extra = [note(63, 0, 20.0), note(73, 0, 21.0), note(68, 0, 22.0), note(63, 0, 23.0), note(68, 0, 24.0), note(73, 0, 25.0), note(63, 0, 26.0)];
+      final r = gradeScale(gMajor, [...play(gMajor), ...extra], cfg);
+      expect(r.foreign, isTrue); // 7 of 22 heard notes: 32 %
+    });
+
+    test('exactly at the limit is not flagged: the share must be MORE than 30 %', () {
+      final extra = [for (var i = 0; i < 6; i++) note(63, 0, 20.0 + i)]; // 6 of 20 heard notes = 30 %
+      final r = gradeScale(gMajor, [...play(gMajor).take(14), ...extra], cfg);
+      expect(r.heard, 20);
+      expect(r.foreign, isFalse);
+      final more = gradeScale(gMajor, [...play(gMajor).take(14), ...extra, note(63, 0, 40)], cfg);
+      expect(more.foreign, isTrue);
+    });
+
+    test('notes of the scale played badly are not "other instruments": only pitch classes outside the scale count', () {
+      final off = [for (var i = 0; i < 15; i++) note(gMajor.notes[i].midi, i.isEven ? 40 : -40, i * 0.5)]; // all 40 cents off, still G major notes
+      expect(gradeScale(gMajor, off, cfg).foreign, isFalse);
+    });
+
+    test('too few heard notes are never flagged', () {
+      final r = gradeScale(gMajor, [note(55, 0, 0), note(63, 0, 0.5), note(68, 0, 1.0)], cfg);
+      expect(r.foreign, isFalse);
+    });
+
+    test('notes more than an octave above or below the scale (F7, D#7) are ignored: not extras, not heard', () {
+      final far = [note(101, 0, 10), note(99, 0, 11), note(30, 0, 12)]; // F7, D#7, F#1
+      final r = gradeScale(gMajor, [...play(gMajor), ...far], cfg);
+      expect(r.extras, isEmpty);
+      expect(r.heard, 15);
+      expect(r.foreign, isFalse);
+      expect(r.scorePercent, 100);
+      // exactly an octave above the top note is still a note of the run (the player an octave up)
+      expect(gradeScale(gMajor, [note(79, 0, 0)], cfg).heard, 1);
+      expect(gradeScale(gMajor, [note(80, 0, 0)], cfg).heard, 0);
+    });
+
+    test('the thresholds are in grading.json', () {
+      final b = GradingConfig.fromJsonString(File('assets/config/grading.json').readAsStringSync());
+      expect((b.startGateMs, b.restartProgressNotes, b.foreignFraction, b.foreignMinNotes, b.farNoteSemitones), (200, 3, 0.3, 4, 12));
+    });
+  });
+
+  group('start gate and restart (Kelechi, 2026-11-29)', () {
+    test('the gate opens at the first note of the scale heard for 200 ms within the label window', () {
+      final speech = [note(70, 0, 0, ms: 150), note(62, 20, 0.4, ms: 120), note(55, 10, 1.0, ms: 150)]; // the last is too short
+      expect(findStartGate(gMajor, speech, cfg), isNull);
+      expect(findStartGate(gMajor, [...speech, note(55, 40, 2.0, ms: 210)], cfg), 2.0);
+      expect(findStartGate(gMajor, [note(55, 70, 0)], cfg), isNull, reason: '70 cents is outside the label window, and reads as G#3 anyway');
+      expect(findStartGate(gMajor, [note(67, 0, 0)], cfg), isNull, reason: 'the octave up is not the first note');
+    });
+
+    test('a restart is the first note, then the next two, in order, after the scale has progressed', () {
+      final first = play(gMajor).take(8).toList(); // G A B C D E F# G
+      final again = [note(55, 0, 10), note(57, 0, 10.5), note(59, 0, 11.0)];
+      expect(findRestart(gMajor, [...first, ...again], cfg), 10.0);
+      expect(findRestart(gMajor, first, cfg), isNull, reason: 'the opening three notes are not a restart');
+      expect(findRestart(gMajor, [...first, note(55, 0, 10), note(57, 0, 10.5)], cfg), isNull, reason: 'two notes are not yet clearly a restart');
+      expect(findRestart(gMajor, [...first, note(55, 0, 10), note(59, 0, 10.5), note(57, 0, 11.0)], cfg), isNull, reason: 'not in order');
+      expect(findRestart(gMajor, [note(55, 0, 0), note(57, 0, 0.5), note(59, 0, 1.0), note(55, 0, 1.5), note(57, 0, 2.0), note(59, 0, 2.5)], cfg), 1.5);
+    });
+
+    test('no scale of the library repeats its opening three notes inside itself (a restart cannot be a false alarm)', () {
+      for (final s in lib.scales) {
+        final m = [for (final n in s.notes) n.midi];
+        for (var k = 1; k + 2 < m.length; k++) {
+          expect([m[k], m[k + 1], m[k + 2]], isNot([m[0], m[1], m[2]]), reason: s.id);
+        }
+      }
+    });
+  });
 }
