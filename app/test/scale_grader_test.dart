@@ -198,12 +198,12 @@ void main() {
 
   test('a run in progress does not jump ahead: a far stray note is an extra, a near wrong note takes the next slot', () {
     final base = play(gMajor).sublist(0, 2); // G3 A3
-    final far = gradeScale(gMajor, [...base, note(80, 0, 0.8)], cfg); // G#5, nowhere near B3
-    expect(far.extras.single.midiNote, 80);
+    final far = gradeScale(gMajor, [...base, note(76, 0, 0.8)], cfg); // E5 (inside the range, not an octave beyond it), nowhere near B3
+    expect(far.extras.single.midiNote, 76);
     expect([for (final g in far.notes) if (g.played != null) g.index], [0, 1]);
-    final farThenB = gradeScale(gMajor, [...base, note(80, 0, 0.8), note(59, 0, 1.2)], cfg);
+    final farThenB = gradeScale(gMajor, [...base, note(76, 0, 0.8), note(59, 0, 1.2)], cfg);
     expect(farThenB.notes[2].grade, Grade.green, reason: 'B3 is the 3rd note, not the descending B3');
-    expect(farThenB.extras.single.midiNote, 80);
+    expect(farThenB.extras.single.midiNote, 76);
     final near = gradeScale(gMajor, [...base, note(60, 0, 1.0)], cfg); // C4 where B3 is due: a slip
     expect(near.notes[2].isWrong, isTrue);
     expect(near.notes[2].wrongName, 'C4');
