@@ -40,7 +40,7 @@ Map<String, Object?> export(ScaleRun run, {String? audioFile, double? audioStart
 void main() {
   test('the export lists the expected scale, the settings, every note the engine reported and the alignment', () {
     final run = ScaleRun(g, cfg)
-      ..addNotes([n(70, 0, 0, ms: 300), n(55, -2.4, 2.0), n(57, 31.2, 2.5, std: 4.2), n(64, 0, 3.0)]); // speech, G3, A3 31 cents sharp, E4 for B3
+      ..addNotes([n(70, 0, 0, ms: 300), n(55, -2.4, 2.0), n(57, 31.2, 2.5, std: 4.2), n(60, 0, 3.0)]); // speech, G3, A3 31 cents sharp, C4 for B3
     final j = export(run);
     expect(j['format'], 1);
     expect((j['scale'] as Map)['id'], 'g_major_1oct');
@@ -64,7 +64,7 @@ void main() {
     expect((graded[1] as Map)['grade'], 'red');
     expect((graded[1] as Map)['cents'], 31.2);
     expect((graded[2] as Map)['alignment'], 'wrong');
-    expect(((graded[2] as Map)['wrong_note'] as Map)['name'], 'E4');
+    expect(((graded[2] as Map)['wrong_note'] as Map)['name'], 'C4');
     expect((graded[3] as Map)['alignment'], 'missed');
     expect((j['run'] as Map)['wrong'], 1);
     expect((j['run'] as Map)['start_gate_s'], 2.0);

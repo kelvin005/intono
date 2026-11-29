@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intono_app/src/debug_export.dart';
@@ -842,13 +843,21 @@ void main() {
     });
 
     testWidgets('with no share sheet the JSON goes to the clipboard and the screen says so', (t) async {
+      String? clip;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') clip = (call.arguments as Map)['text'] as String?;
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
       exporter.canShare = false;
       await toReady(t);
       await playAndStop(t);
       await t.tap(find.text('Export run (debug)'));
       await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
       await t.pump();
       expect(find.textContaining('copied to the clipboard'), findsOneWidget);
+      expect((jsonDecode(clip!) as Map)['kind'], 'intono debug run export');
     });
 
     testWidgets('a run nobody heard can still be exported (to see why)', (t) async {

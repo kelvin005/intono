@@ -459,8 +459,20 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
     ));
     await ex.writeText(jsonPath, text);
     final shared = await ex.share([jsonPath, ?_keptWav]);
-    if (!shared) await Clipboard.setData(ClipboardData(text: text));
-    if (mounted) setState(() => _exportMessage = shared ? 'Run exported.' : 'No share sheet here: the run was copied to the clipboard.');
+    var copied = false;
+    if (!shared) {
+      try {
+        await Clipboard.setData(ClipboardData(text: text));
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+    if (mounted) {
+      setState(() => _exportMessage = shared
+          ? 'Run exported.'
+          : (copied ? 'No share sheet here: the run was copied to the clipboard.' : 'No share sheet here, and the clipboard is not available.'));
+    }
   }
 
   /// The debug controls of the results (debug and profile builds only).
