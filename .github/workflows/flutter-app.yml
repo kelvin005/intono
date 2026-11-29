@@ -154,7 +154,7 @@ jobs:
           # a positive control first: the profile (bench) APK has the native export and the provider
           "$BIN/llvm-nm" -D --defined-only bench-apk/lib/arm64-v8a/libintono_android.so | grep -q Java_com_example_intono_DebugTools_nativeExportWav || { echo "the profile library lacks the debug export"; exit 1; }
           grep -aq DebugFileProvider bench-apk/classes*.dex || { echo "the profile APK lacks the share provider"; exit 1; }
-          (cd app/android && ./gradlew --no-daemon --stacktrace :app:assembleRelease -Ptarget-platform=android-arm64)
+          (cd app && flutter build apk --release --target-platform android-arm64)
           APK=$(find app -name 'app-release*.apk' | head -1); echo "release APK: $APK"; [ -n "$APK" ]
           mkdir -p release-apk && cd release-apk && unzip -q -o "../$APK"
           if "$BIN/llvm-nm" -D --defined-only lib/arm64-v8a/libintono_android.so | grep -q 'DebugTools\|ExportWav'; then echo "the release library has the debug export"; exit 1; fi
