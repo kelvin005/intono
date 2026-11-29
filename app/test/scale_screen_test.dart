@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intono_app/src/debug_export.dart';
 import 'package:intono_app/src/engine_api.dart';
 import 'package:intono_app/src/scales/grader.dart';
 import 'package:intono_app/src/scales/grading_config.dart';
@@ -32,6 +35,29 @@ Note n(int midi, double cents, double t0) => Note(
 /// leave at most half missed, so the run is saved without asking (GradingConfig.badRunFraction, 50 %).
 List<Note> heardEnough([int from = 0, int to = 4]) => [for (var i = from; i < to; i++) n(g.notes[i].midi, 0, i * 0.5)];
 List<Note> savable() => heardEnough(0, 8);
+
+/// A debug exporter that records instead of touching the disk and the share sheet.
+class FakeExporter implements DebugRunExporter {
+  final files = <String, String>{};
+  final shared = <List<String>>[];
+  int cleared = 0;
+  bool canShare = true;
+
+  @override
+  Future<String> pathFor(String fileName) async => '/cache/debug_runs/$fileName';
+
+  @override
+  Future<void> writeText(String path, String text) async => files[path] = text;
+
+  @override
+  Future<void> clear() async => cleared++;
+
+  @override
+  Future<bool> share(List<String> paths) async {
+    shared.add(paths);
+    return canShare;
+  }
+}
 
 Widget host(Widget w) => Directionality(textDirection: TextDirection.ltr, child: w);
 
@@ -727,6 +753,128 @@ void main() {
       expect(find.textContaining('Hearing other instruments?'), findsNothing);
       expect(find.textContaining('extra notes'), findsNothing);
       expect(saved.length, 1);
+    });
+  });
+
+  group('debug export of a run (Kelechi, 2026-11-29; ADR 0013 note)', () {
+    late FakeExporter exporter;
+    setUp(() => exporter = FakeExporter());
+
+    Widget debugScreen() => host(ScaleScreen(
+          audio: audio,
+          engineFactory: (_) => engine,
+          library: lib,
+          config: const GradingConfig(),
+          onClose: () {},
+          onRunFinished: (r, s, e) async => saved.add((r, s, e)),
+          debugExporter: exporter,
+        ));
+
+    Future<void> toReady(WidgetTester t, {Widget? w}) async {
+      await t.pumpWidget(w ?? debugScreen());
+      await t.tap(find.text('G major, 1 octave'));
+      await t.pump();
+      await t.pump();
+    }
+
+    Future<void> playAndStop(WidgetTester t) async {
+      await t.tap(find.text('Start'));
+      await t.pump();
+      await t.pump();
+      engine.queuedNotes.addAll(savable());
+      await t.pump(const Duration(milliseconds: 150));
+      await t.tap(find.text('Stop'));
+      await t.pump();
+      await t.pump();
+    }
+
+    testWidgets('a release build (no exporter) has neither control', (t) async {
+      await toReady(t, w: screen());
+      expect(find.textContaining('Keep this run'), findsNothing);
+      await playAndStop(t);
+      expect(find.text('Export run (debug)'), findsNothing);
+    });
+
+    testWidgets('"Keep this run\'s audio" is off by default and no audio is written unless it is turned on', (t) async {
+      await toReady(t);
+      expect(find.text("Keep this run's audio (debug): off"), findsOneWidget);
+      await playAndStop(t);
+      expect(audio.exportedAudio, isEmpty);
+      await t.tap(find.text('Export run (debug)'));
+      await t.pump();
+      await t.pump();
+      expect(audio.exportedAudio, isEmpty);
+      expect(exporter.shared.single.length, 1);
+      expect(exporter.shared.single.single, endsWith('.json'));
+    });
+
+    testWidgets('turned on, the run\'s WAV is written once the run has ended and shared with the JSON, which names it', (t) async {
+      await toReady(t);
+      await t.tap(find.text("Keep this run's audio (debug): off"));
+      await t.pump();
+      expect(find.text("Keep this run's audio (debug): on"), findsOneWidget);
+      await playAndStop(t);
+      expect(audio.exportedAudio.length, 1);
+      expect(audio.exportedAudio.single, matches(r'/cache/debug_runs/run_g_major_1oct_\d{8}_\d{6}\.wav$'));
+      expect(audio.calls, containsAllInOrder(['arm', 'freeze']));
+      await t.tap(find.text('Export run (debug)'));
+      await t.pump();
+      await t.pump();
+      expect(exporter.shared.single.length, 2);
+      final jsonPath = exporter.shared.single.firstWhere((p) => p.endsWith('.json'));
+      final j = jsonDecode(exporter.files[jsonPath]!) as Map<String, dynamic>;
+      expect((j['audio'] as Map)['first_sample_s'], 0.5);
+      expect(((j['audio'] as Map)['file'] as String), endsWith('.wav'));
+      expect((j['run'] as Map)['green'], 8);
+      expect((j['notes'] as List).length, 8);
+      expect(find.text('Run exported.'), findsOneWidget);
+    });
+
+    testWidgets('the Keep switch is off again on the next Start screen', (t) async {
+      await toReady(t);
+      await t.tap(find.text("Keep this run's audio (debug): off"));
+      await t.pump();
+      await playAndStop(t);
+      await t.tap(find.text('Play again'));
+      await t.pump();
+      await t.pump();
+      expect(find.text("Keep this run's audio (debug): off"), findsOneWidget);
+      expect(exporter.cleared, 2, reason: "each Start screen clears last run's export and audio");
+    });
+
+    testWidgets('with no share sheet the JSON goes to the clipboard and the screen says so', (t) async {
+      String? clip;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') clip = (call.arguments as Map)['text'] as String?;
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      exporter.canShare = false;
+      await toReady(t);
+      await playAndStop(t);
+      await t.tap(find.text('Export run (debug)'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump();
+      expect(find.textContaining('copied to the clipboard'), findsOneWidget);
+      expect((jsonDecode(clip!) as Map)['kind'], 'intono debug run export');
+    });
+
+    testWidgets('a run nobody heard can still be exported (to see why)', (t) async {
+      await toReady(t);
+      await t.tap(find.text('Start'));
+      await t.pump();
+      await t.pump();
+      engine.queuedNotes.addAll([n(70, 0, 0), n(62, 0, 0.5)]);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.tap(find.text('Stop'));
+      await t.pump();
+      await t.pump();
+      await t.tap(find.text('Export run (debug)'));
+      await t.pump();
+      await t.pump();
+      final j = jsonDecode(exporter.files.values.single) as Map<String, dynamic>;
+      expect((j['run'] as Map)['gate_missed'], isTrue);
     });
   });
 }

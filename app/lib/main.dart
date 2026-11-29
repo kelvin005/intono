@@ -1,5 +1,6 @@
 import 'dart:ffi';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/widgets.dart';
 
@@ -7,6 +8,7 @@ import 'src/audio_control.dart';
 import 'src/bench_runner.dart';
 import 'src/bench_screen.dart';
 import 'src/db/practice_db_open.dart';
+import 'src/debug_export.dart';
 import 'src/coaching/coaching.dart';
 import 'src/db/practice_stats.dart';
 import 'src/db/practice_store.dart';
@@ -144,6 +146,8 @@ class _IntonoAppState extends State<IntonoApp> {
                 library: _library!,
                 config: _grading,
                 onClose: () => setState(() => _scales = false),
+                // debug and profile builds only (ADR 0013 note): no export controls and no audio file in a release build
+                debugExporter: kReleaseMode ? null : PlatformDebugRunExporter(),
                 speech: _speech,
                 speakSummary: () async => shouldSpeak(_spokenMode, headphones: await _audio.headphonesConnected()),
                 coach: (r) async {

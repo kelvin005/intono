@@ -477,6 +477,74 @@ TEST(NoteSegmenter, RewindMovesFramesToTheNextNoteAndHeadTailAreTrimmed) {
   EXPECT_NEAR(s.mean_c, 500.0, 1e-9);
 }
 
+// ADR 0007 follow-up: octave-error frames inside a note stay out of the note's statistics (not out of the frame stream).
+// The pattern is the A3 of real clip #1 (internal only, not committed): 3, 6 and 7 frames about 1190 cents high inside 270 good
+// frames about 6 cents flat. Before the change the whole-note mean read +50 cents with a spread of 259.
+TEST(NoteSegmenter, OctaveErrorFramesInsideANoteAreLeftOutOfItsStatistics) {
+  intono::NoteSegmenter seg(10);
+  NoteSummary s;
+  auto frame = [](int i, double c) { NoteFrame f; f.t = i * kHop; f.c = c; f.ctr = c; f.conf = 1; return f; };
+  const double base = -706.0;   // A3 minus 6 cents, re 440
+  int i = 0;
+  auto good = [&](int n) { for (int k = 0; k < n; ++k, ++i) seg.add(frame(i, base + ((i % 5) - 2) * 0.5)); };
+  auto bad = [&](int n) { for (int k = 0; k < n; ++k, ++i) seg.add(frame(i, base + 1190.0)); };
+  good(60); bad(3); good(80); bad(6); good(40); bad(7); good(90);
+  ASSERT_TRUE(seg.end(s));
+  EXPECT_NEAR(s.mean_c, base, 0.5);
+  EXPECT_LT(s.std_c, 2.0);
+  EXPECT_EQ(s.frames, 60 + 3 + 80 + 6 + 40 + 7 + 90);   // frame_count still counts every voiced frame
+}
+
+TEST(NoteSegmenter, ANoteMostlyAnOctaveUpIsNotRejectedAgainstItself) {
+  intono::NoteSegmenter seg(10);
+  NoteSummary s;
+  auto frame = [](int i, double c) { NoteFrame f; f.t = i * kHop; f.c = c; f.ctr = c; f.conf = 1; return f; };
+  for (int i = 0; i < 49; ++i) seg.add(frame(i, 500.0));   // the whole note is the high octave: the median is up there too
+  ASSERT_TRUE(seg.end(s));
+  EXPECT_NEAR(s.mean_c, 500.0, 1e-6);
+}
+
+TEST(NoteSegmenter, VibratoAndSlowDriftAreNeverTreatedAsOutliers) {
+  intono::NoteSegmenter seg(10);
+  NoteSummary s;
+  auto frame = [](int i, double c) { NoteFrame f; f.t = i * kHop; f.c = c; f.ctr = c; f.conf = 1; return f; };
+  double sum = 0;
+  int n = 0;
+  for (int i = 0; i < 400; ++i) {
+    const double c = 10.0 + 45.0 * std::sin(i * 0.15) + i * 0.1;   // +-45 cents vibrato on a 40 cent drift
+    seg.add(frame(i, c));
+    if (i >= 6 && i < 397) { sum += c; ++n; }
+  }
+  ASSERT_TRUE(seg.end(s));
+  EXPECT_NEAR(s.mean_c, sum / n, 3.0);
+}
+
+// A 4 s held note (about 750 frames) with a bow change in the middle: a 3-frame level dip (pitch unvoiced), a 9 cent step up and a
+// slow drift back down. Real clip #1's G4 did exactly this; the note stays ONE note and its mean is the mean of its good frames
+// (no attack, release or dip pollution).
+TEST(NoteTracker, ALongHeldNoteWithABowChangeInTheMiddleKeepsItsPlainMean) {
+  Driver d;
+  const int n = 750;
+  double sum = 0;
+  int cnt = 0;
+  for (int k = 0; k < n; ++k) {
+    if (k >= 372 && k < 375) { d.silent(1); continue; }        // the bow change: three frames with no pitch
+    double c = (k < 372) ? -8.0 - 3.0 * (k / 372.0) : -2.0 - 5.0 * ((k - 375) / 375.0);
+    if (k < 8) c += 40.0 * (8 - k) / 8.0;                     // attack: settling in from sharp
+    if (k >= n - 6) c -= 6.0 * (k - (n - 7));                  // release: sagging flat
+    d.voiced(c);
+    if (k >= 12 && k < n - 8) { sum += c; ++cnt; }
+  }
+  d.silent(40);
+  ASSERT_GE(d.notes.size(), 1u);
+  ASSERT_LE(d.notes.size(), 2u);
+  double wsum = 0;
+  int wn = 0;
+  for (const auto& nt : d.notes) { wsum += nt.mean_c * nt.frames; wn += nt.frames; }
+  EXPECT_NEAR(wsum / wn, sum / cnt, 1.0);
+  for (const auto& nt : d.notes) EXPECT_LT(nt.std_c, 4.0);
+}
+
 // ---------------------------------------------------------------- engine level
 
 namespace {

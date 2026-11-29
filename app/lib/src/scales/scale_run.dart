@@ -20,6 +20,13 @@ class ScaleRun {
 
   int get playedCount => _played.length;
 
+  /// Every note the engine reported since Start, speech and noise included (the debug export of a run).
+  List<Note> get rawNotes => List.unmodifiable(_all);
+
+  /// Start of the note that opened the start gate, and of the note that began the scale again; null if there was none.
+  double? get gateTime => _gateTime;
+  double? get restartTime => _restartTime;
+
   /// Start gate (Kelechi, 2026-11-29): nothing is coloured or graded until the first note of the scale has been heard steadily
   /// ([GradingConfig.startGateMs]) within the label window. True once it has been, by the frame stream or by a note summary.
   bool get gateOpen => _liveGate || _gateTime != null;

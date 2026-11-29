@@ -50,6 +50,11 @@ abstract class AudioControl {
   Future<void> replayRelease();
 
   Future<bool> replayPlaying();
+
+  /// Debug and profile builds only (ADR 0013 note, Kelechi 2026-11-29): writes the frozen replay ring of a finished run to the WAV file
+  /// at [path] and returns the engine-clock time (seconds) of its first sample; null when it cannot (release build, iOS, no run kept).
+  /// Only ever called when the player turned on "Keep this run's audio" (off by default).
+  Future<double?> debugExportRunAudio(String path);
 }
 
 class MethodChannelAudio implements AudioControl {
@@ -117,4 +122,15 @@ class MethodChannelAudio implements AudioControl {
 
   @override
   Future<bool> replayPlaying() => _call<bool>('replayPlaying', false);
+
+  @override
+  Future<double?> debugExportRunAudio(String path) async {
+    try {
+      return await _ch.invokeMethod<double>('debugExportAudio', {'path': path});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
 }

@@ -86,6 +86,19 @@ JNIEXPORT jboolean JNICALL Java_com_example_intono_NativeAudio_nativeReplayPlayi
   return session(h)->replay_playing() ? JNI_TRUE : JNI_FALSE;
 }
 
+#ifdef INTONO_DEBUG_AUDIO_EXPORT
+// Debug and profile builds only (ADR 0013 note): the one place a run's audio is written to a file, at the player's explicit request
+// ("Keep this run's audio", off by default). Absent from release builds.
+JNIEXPORT jdouble JNICALL Java_com_example_intono_DebugTools_nativeExportWav(JNIEnv* env, jobject, jlong h, jstring path) {
+  if (h == 0 || path == nullptr) return -1.0;
+  const char* p = env->GetStringUTFChars(path, nullptr);
+  if (!p) return -1.0;
+  const double r = session(h)->replay_export_wav(p);
+  env->ReleaseStringUTFChars(path, p);
+  return r;
+}
+#endif
+
 JNIEXPORT jstring JNICALL Java_com_example_intono_NativeAudio_nativeInfo(JNIEnv* env, jobject, jlong h) {
   return env->NewStringUTF(session(h)->info().c_str());
 }

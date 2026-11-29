@@ -56,6 +56,10 @@ class NativeAudio {
     fun healthy(): Boolean = handle != 0L && nativeHealthy(handle)
 
     /** The engine pointer for dart:ffi (Phase 2 PR 3). 0 when stopped. */
+    /** The native session, for the developer tools of debug and profile builds (DebugTools); 0 when stopped. */
+    @Synchronized
+    internal fun debugHandle(): Long = handle
+
     @Synchronized
     fun enginePointer(): Long = if (handle == 0L) 0 else nativeEnginePointer(handle)
 
