@@ -10,14 +10,56 @@ class ScaleRun {
 
   final ScaleDef scale;
   final GradingConfig config;
-  final List<Note> _played = [];
+  final List<Note> _all = []; // every note the engine reported since Start, speech and noise included
+  List<Note> _played = const []; // the notes of the run: from the start gate to the restart (if any)
   ScaleResult? _graded;
+  double? _gateTime; // start of the note that opened the gate (from the note summaries)
+  double? _restartTime; // start of the note that began the scale again
+  bool _liveGate = false; // the frame stream has heard the first note steadily
+  int? _gateSinceMs;
 
   int get playedCount => _played.length;
 
+  /// Start gate (Kelechi, 2026-11-29): nothing is coloured or graded until the first note of the scale has been heard steadily
+  /// ([GradingConfig.startGateMs]) within the label window. True once it has been, by the frame stream or by a note summary.
+  bool get gateOpen => _liveGate || _gateTime != null;
+
+  /// Notes were heard but none was the first note of the scale, steady: the run never began ("I didn't hear the first note").
+  bool get gateMissed => _gateTime == null && usableNotes(_all, config).isNotEmpty;
+
+  /// The player started the scale again from the tonic after progressing: the run ends there and is graded up to the restart.
+  bool get restarted => _restartTime != null;
+
   void addNotes(Iterable<Note> notes) {
-    _played.addAll(notes);
-    _graded = gradeScale(scale, _played, config);
+    _all.addAll(notes);
+    final cut = _cut(scale);
+    _gateTime = cut.gate;
+    _restartTime = cut.restart;
+    _played = cut.notes;
+    _graded = cut.gate == null ? null : gradeScale(scale, _played, config);
+  }
+
+  /// The notes of a run of [s]: from the start gate (the first note of [s], steady) to the restart (the scale begun again), if any.
+  ({double? gate, double? restart, List<Note> notes}) _cut(ScaleDef s) {
+    final gate = findStartGate(s, _all, config);
+    if (gate == null) return (gate: null, restart: null, notes: const <Note>[]);
+    final fromGate = [for (final n in _all) if (n.tStart >= gate - 1e-9) n];
+    final restart = findRestart(s, fromGate, config);
+    final notes = restart == null ? fromGate : [for (final n in fromGate) if (n.tStart < restart - 1e-9) n];
+    return (gate: gate, restart: restart, notes: notes);
+  }
+
+  /// The frame stream (from the meter): a note steady on the first note of the scale for [GradingConfig.startGateMs] opens the gate before
+  /// its summary arrives (a summary comes a note late), so the glance view can start colouring. [nowMs] is any monotonic clock.
+  void liveFrame({required bool voiced, required int midi, required double cents, required int nowMs}) {
+    if (_liveGate) return;
+    final first = scale.notes.first.midi;
+    if (voiced && ((midi - first) * 100.0 + cents).abs() <= config.labelWindowCents) {
+      _gateSinceMs ??= nowMs;
+      if (nowMs - _gateSinceMs! >= config.startGateMs) _liveGate = true;
+    } else {
+      _gateSinceMs = null;
+    }
   }
 
   /// The grade of the most recently played note that took a place in the scale; null before the first. A far stray note (an extra)
@@ -34,10 +76,12 @@ class ScaleRun {
   }
 
   /// A confident suggestion to regrade this run at another octave or as another scale, or null (see [suggestScale]).
-  ScaleSuggestion? suggestion(ScaleLibrary library) => suggestScale(scale, _played, library, config);
+  /// While the chosen scale's first note was never heard steadily (the start gate stayed closed), the run is judged on everything that
+  /// was heard: a player on another octave or scale can still be offered the switch.
+  ScaleSuggestion? suggestion(ScaleLibrary library) => suggestScale(scale, _gateTime == null ? _all : _played, library, config);
 
-  /// The same notes graded against [other] (a suggestion's scale).
-  ScaleResult regrade(ScaleDef other) => gradeScale(other, _played, config);
+  /// The same notes graded against [other] (a suggestion's scale): from that scale's own start gate to its restart.
+  ScaleResult regrade(ScaleDef other) => gradeScale(other, _cut(other).notes, config);
 
   /// The position in the scale of the note due next: after the last one that took a place (played or wrong); 0 before the first.
   int get dueIndex {
@@ -54,7 +98,8 @@ class ScaleRun {
   /// The live grade of a pitch sounding now ([midi] and [cents] from a frame): against the note due, or the one after it (a new note
   /// can start before the previous summary has arrived), whichever is nearer, with the same thresholds as the grades. Far from both:
   /// 🔴 (a wrong note).
-  Grade liveGrade(int midi, double cents) {
+  Grade? liveGrade(int midi, double cents) {
+    if (!gateOpen) return null; // before the first note of the scale is heard steadily nothing is coloured
     final due = dueIndex;
     var best = double.infinity;
     for (final i in [due, due + 1]) {

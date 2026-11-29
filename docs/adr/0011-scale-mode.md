@@ -145,3 +145,26 @@ Now (thresholds in `grading.json`):
    code; not done here.
 
 No change to `intono.h`, the DSP or the database schema.
+
+## Status note 2026-11-29: start gate, restart detection, other-instrument hint (phone test findings, Kelechi)
+
+Real cases: a teacher talked before playing and the screen went red; a YouTube Short looped and the second ascent was graded against the
+expected descent; a play-along with a piano produced D#4, C#5, G#4 as "extra notes". Thresholds are in `grading.json`; the values were
+given by Kelechi on 2026-11-29. The grading rules themselves (alignment, 🟢 5 / 🟡 15 / 🔴, the 60¢ label window) are unchanged.
+
+1. **Start gate.** In scale mode nothing is coloured, graded or counted until the first expected note (the tonic) has been heard steadily:
+   at least `start_gate_ms` (200 ms) within the label window. The frame stream opens the gate for the live colour; the first note summary
+   that qualifies opens it for grading, and every note before it is ignored (speech, tuning, noise). Speech before the gate never starts
+   the "10 s of silence ends the run" clock. If notes were heard but the gate never opened, the results say "I didn't hear the first note,
+   G3": nothing is graded or saved. The octave and scale suggestions still work on such a run (they judge everything that was heard, and
+   the switch regrades from the other scale's own gate).
+2. **Restart detection.** After `restart_progress_notes` (3) played notes, the tonic followed by the next two expected notes, in order,
+   each within the label window, is a restart: the run ends there and is graded up to it ("Run restarted. Graded up to the restart.").
+   No scale of the library repeats its opening three notes inside itself (a test guards this).
+3. **Other-instrument hint.** If more than `foreign_note_fraction` (30%) of the heard notes (at least `foreign_min_notes`, 4) are chromatic
+   notes outside the scale's pitch classes, the results show "Hearing other instruments? Play along with headphones so the mic only hears
+   your violin." and the run is not saved unless the player says so ("Save this run?", default No).
+4. **Far notes.** A played note more than `far_note_semitones` (12) above the scale's top note or below its bottom note (F7, D#7) is
+   ignored altogether: not an extra, not a heard note. Exactly an octave above or below still counts (the octave suggestion needs it).
+
+No change to `intono.h`, the DSP or the database schema.

@@ -104,6 +104,8 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
   Grade? _live; // the colour of the note sounding now, from the frame stream, until its summary arrives
   ScaleSuggestion? _suggestion; // the run fits another octave or scale much better: "Switch?"
   bool _shifted = false; // the results are regraded at another octave: display only, never stored
+  bool _restarted = false; // the player started the scale again: graded up to the restart
+  bool _gateMissed = false; // notes were heard, but never the first note of the scale, steady: the run never began
   // Replay (ADR 0013): armed with each run; during review the session stays open (input paused) for playback.
   bool _replayArmed = false;
   bool _reviewOpen = false;   // the audio session is still open for the review
@@ -185,6 +187,8 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
       _declined = false;
       _suggestion = null;
       _shifted = false;
+      _restarted = false;
+      _gateMissed = false;
       _live = null;
       _phase = _Phase.ready;
     });
@@ -244,8 +248,15 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
     final run = _run;
     if (_phase != _Phase.run || run == null) return;
     run.addNotes(notes);
-    _playingStarted = true;
+    if (run.gateOpen) _playingStarted = true; // speech and noise before the first note of the scale do not start the run
     _live = null; // the confirmed grade replaces the live colour
+    if (run.restarted) {
+      // the player began the scale again: the run ends at the restart. Not from inside the poller's own callback (it is torn down by _finish).
+      scheduleMicrotask(() {
+        if (mounted && _phase == _Phase.run) _finish();
+      });
+      return;
+    }
     if (mounted) setState(() {});
   }
 
@@ -256,6 +267,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
     final run = _run;
     final m = _poll?.meter.value;
     if (run == null || m == null) return;
+    run.liveFrame(voiced: m.voiced, midi: m.midiNote, cents: m.cents, nowMs: (m.tSec * 1000).round()); // the engine's own clock, from the frame stream
     final g = m.voiced ? run.liveGrade(m.midiNote, m.cents) : null;
     if (g != _live && mounted) setState(() => _live = g);
   }
@@ -277,7 +289,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
       case _Phase.run:
         final run = _run;
         if (run == null) return;
-        if (voiced) _playingStarted = true;
+        if (voiced && run.gateOpen) _playingStarted = true;
         if (run.complete) {
           _afterLastMs += _tickMs;
           if (_afterLastMs >= widget.config.endAfterLastNoteMs) _finish();
@@ -364,21 +376,23 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
   void _finish({bool keepReplay = true}) {
     if (_phase != _Phase.run) return;
     final result = _run!.result();
-    _stopCapture(keepReplay: keepReplay && !result.notHeard); // nothing heard: nothing to replay
+    _stopCapture(keepReplay: keepReplay && (!result.notHeard || _run!.gateMissed)); // nothing heard: nothing to replay
     final ended = DateTime.now();
-    final suggestion = result.notHeard ? null : _run!.suggestion(widget.library);
+    final suggestion = (result.notHeard && !_run!.gateMissed) ? null : _run!.suggestion(widget.library);
     setState(() {
       _result = result;
       _runEnded = ended;
       _suggestion = suggestion;
       _shifted = false;
-      _savePrompt = result.badRun || suggestion != null;
+      _restarted = _run!.restarted;
+      _gateMissed = _run!.gateMissed;
+      _savePrompt = !result.notHeard && (result.badRun || result.foreign || suggestion != null);
       _declined = false;
       _phase = _Phase.results;
     });
     // "I didn't hear you play": no grade, no save, no tips, no heatmap. A bad run, or one that fits another octave or scale much better,
     // waits for the player's answer ("Switch?", "Save this run?").
-    if (!result.notHeard && !result.badRun && suggestion == null) _save(result, _runStarted, ended);
+    if (!result.notHeard && !result.badRun && !result.foreign && suggestion == null) _save(result, _runStarted, ended);
   }
 
   /// Regrades the same notes against the suggested octave or scale. A scale is a real run of that scale (saved if it is good); an
@@ -392,11 +406,11 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
       _result = r;
       _suggestion = null;
       _shifted = shifted;
-      _savePrompt = !shifted && r.badRun;
+      _savePrompt = !shifted && (r.badRun || r.foreign);
       _declined = false;
       _tips = const [];
     });
-    if (!shifted && !r.notHeard && !r.badRun) _save(r, _runStarted, _runEnded);
+    if (!shifted && !r.notHeard && !r.badRun && !r.foreign) _save(r, _runStarted, _runEnded);
   }
 
   void _answerSave(bool yes) {
@@ -589,11 +603,27 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(r.scale.title, style: const TextStyle(fontSize: 20)),
               const SizedBox(height: 16),
-              const Text("I didn't hear you play. Check the microphone, come closer, or play louder.", style: TextStyle(fontSize: 20)),
+              Text(
+                  _gateMissed
+                      ? "I didn't hear the first note, ${r.scale.notes.first.name}. Start your scale on it, and play it steadily for a moment."
+                      : "I didn't hear you play. Check the microphone, come closer, or play louder.",
+                  style: const TextStyle(fontSize: 20)),
+              const SizedBox(height: 24),
+              if (_suggestion != null) ...[
+                const SizedBox(height: 16),
+                Text(_suggestion!.message),
+                const SizedBox(height: 8),
+                AppButton(label: 'Switch', onTap: () => _switchTo(_suggestion!)),
+              ],
               const SizedBox(height: 24),
               AppButton(label: 'Play again', onTap: () => _open(r.scale)),
               const SizedBox(height: 12),
-              AppButton(label: 'Scales', onTap: () => setState(() => _phase = _Phase.pick)),
+              AppButton(
+                  label: 'Scales',
+                  onTap: () async {
+                    await _endReview();
+                    if (mounted) setState(() => _phase = _Phase.pick);
+                  }),
             ]),
           ),
         ),
@@ -623,6 +653,12 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
             Text('🟢 ${r.green}   🟡 ${r.yellow}   🔴 ${r.red + r.missed}'),
             if (_shifted)
               const Padding(padding: EdgeInsets.only(top: 8), child: Text('Graded at the octave you played. Not added to your progress.')),
+            if (_restarted)
+              const Padding(padding: EdgeInsets.only(top: 8), child: Text('Run restarted. Graded up to the restart.')),
+            if (r.foreign)
+              const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('Hearing other instruments? Play along with headphones so the mic only hears your violin.')),
             if (_suggestion != null) ...[
               const SizedBox(height: 12),
               Text(_suggestion!.message),
@@ -659,7 +695,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
                   child: Text('${r.extras.length} extra notes: ${r.extras.take(8).map(_playedName).join(', ')}${r.extras.length > 8 ? ', ...' : ''}')),
             if (_savePrompt) ...[
               const SizedBox(height: 16),
-              Text(r.badRun ? 'Most notes were missed or wrong. Save this run?' : 'Save this run?'),
+              Text(r.badRun ? 'Most notes were missed or wrong. Save this run?' : (r.foreign ? 'Other sounds were heard. Save this run?' : 'Save this run?')),
               const SizedBox(height: 8),
               // the default is No: it comes first and a run left unanswered is not saved
               AppButton(label: "Don't save", onTap: () => _answerSave(false)),

@@ -106,6 +106,38 @@ List<Note> _usable(List<Note> played, GradingConfig cfg) {
   return [for (final n in merged) if ((n.tEnd - n.tStart) * 1000 >= cfg.minNoteMs) n];
 }
 
+/// [_usable] for the run logic (start gate, restart detection).
+List<Note> usableNotes(List<Note> played, GradingConfig cfg) => _usable(played, cfg);
+
+/// The nearest semitone of a played note, e.g. 63 for D#4.
+int nearestSemitone(Note n) => (n.midiNote + n.meanCents / 100).round();
+
+/// Whether [n] is within the label window of the MIDI note [midi].
+bool _nearNote(Note n, int midi, GradingConfig cfg) => centsToExpected(n, midi).abs() <= cfg.labelWindowCents;
+
+/// Start gate: the start time of the first note that is the scale's first note (within the label window) and lasts at least
+/// [GradingConfig.startGateMs]; null while no note qualifies. Notes before it are not part of the run.
+double? findStartGate(ScaleDef scale, List<Note> played, GradingConfig cfg) {
+  final first = scale.notes.first.midi;
+  for (final n in _usable(played, cfg)) {
+    if ((n.tEnd - n.tStart) * 1000 >= cfg.startGateMs && _nearNote(n, first, cfg)) return n.tStart;
+  }
+  return null;
+}
+
+/// Restart detection: the start time of the first note, after the scale has progressed ([GradingConfig.restartProgressNotes] notes
+/// played before it), that begins the scale again: the first expected note and the next two, in order, each within the label window.
+/// Null if the player did not start again.
+double? findRestart(ScaleDef scale, List<Note> played, GradingConfig cfg) {
+  final u = _usable(played, cfg);
+  final e = scale.notes;
+  if (e.length < 3) return null;
+  for (var k = cfg.restartProgressNotes; k + 2 < u.length; k++) {
+    if (_nearNote(u[k], e[0].midi, cfg) && _nearNote(u[k + 1], e[1].midi, cfg) && _nearNote(u[k + 2], e[2].midi, cfg)) return u[k].tStart;
+  }
+  return null;
+}
+
 class ScaleResult {
   const ScaleResult({
     required this.scale,
@@ -120,6 +152,7 @@ class ScaleResult {
     this.heard = 0,
     this.notHeard = false,
     this.badRun = false,
+    this.foreign = false,
   });
 
   final ScaleDef scale;
@@ -141,6 +174,10 @@ class ScaleResult {
   /// More than [GradingConfig.badRunFraction] of the expected notes were missed or wrong: shown, but saved only if the player says so.
   final bool badRun;
 
+  /// More than [GradingConfig.foreignFraction] of the heard notes are chromatic notes outside the scale (a piano or another instrument
+  /// in the room): "Hearing other instruments?"; the run is not saved by default.
+  final bool foreign;
+
   /// (🟢 + 0.5 × 🟡) / expected notes × 100; missed notes count as 🔴 (Kelechi, 2026-11-27).
   final double scorePercent;
 }
@@ -153,9 +190,14 @@ double centsToExpected(Note n, int expectedMidi) => (n.midiNote - expectedMidi) 
 /// with a semi-global edit distance (a match within the label window, 60 cents, costs 0; a wrong note, a missed note and an extra note cost 1 each; the
 /// unplayed rest of the scale is free), then grade. Works on a finished run and on a run still being played.
 ScaleResult gradeScale(ScaleDef scale, List<Note> played, GradingConfig cfg) {
-  final notes = _usable(played, cfg);
   final exp = scale.notes;
+  // A note far above or below the scale (F7, D#7: a whistle, a speaker) is ignored: not an extra, not heard.
+  final lo = exp.map((x) => x.midi).reduce((a, b) => a < b ? a : b) - cfg.farNoteSemitones;
+  final hi = exp.map((x) => x.midi).reduce((a, b) => a > b ? a : b) + cfg.farNoteSemitones;
+  final notes = [for (final x in _usable(played, cfg)) if (nearestSemitone(x) >= lo && nearestSemitone(x) <= hi) x];
   final n = exp.length, m = notes.length;
+  final pitchClasses = {for (final x in exp) x.midi % 12};
+  final foreignNotes = notes.where((x) => !pitchClasses.contains(nearestSemitone(x) % 12)).length;
 
   // Substitution cost: a match within 50 cents is free; a wrong note costs 1, the same as a missed or an extra note. A tiny distance term
   // makes ties prefer the closer note, and a wrong note within 3 semitones (a plausible slip, e.g. F for F#) costs a hair under 1 so it
@@ -258,6 +300,7 @@ ScaleResult gradeScale(ScaleDef scale, List<Note> played, GradingConfig cfg) {
     heard: heard,
     notHeard: notHeard,
     badRun: !notHeard && n > 0 && missed > cfg.badRunFraction * n,
+    foreign: !notHeard && m >= cfg.foreignMinNotes && foreignNotes > cfg.foreignFraction * m + 1e-9, // MORE than the share: exactly 30 % is not flagged
   );
 }
 

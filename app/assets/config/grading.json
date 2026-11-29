@@ -15,5 +15,10 @@
   "count_in_seconds": 3,
   "end_after_last_note_ms": 2000,
   "end_after_silence_ms": 10000,
-  "quiet_warn_ms": 2000
+  "quiet_warn_ms": 2000,
+  "start_gate_ms": 200,
+  "restart_progress_notes": 3,
+  "foreign_note_fraction": 0.3,
+  "foreign_min_notes": 4,
+  "far_note_semitones": 12
 }
