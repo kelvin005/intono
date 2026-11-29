@@ -458,7 +458,7 @@ class _ScaleScreenState extends State<ScaleScreen> with TickerProviderStateMixin
       shifted: _shifted,
     ));
     await ex.writeText(jsonPath, text);
-    final shared = await ex.share([jsonPath, if (_keptWav != null) _keptWav!]);
+    final shared = await ex.share([jsonPath, ?_keptWav]);
     if (!shared) await Clipboard.setData(ClipboardData(text: text));
     if (mounted) setState(() => _exportMessage = shared ? 'Run exported.' : 'No share sheet here: the run was copied to the clipboard.');
   }

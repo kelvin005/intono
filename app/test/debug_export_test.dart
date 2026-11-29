@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intono_app/src/debug_export.dart';
 import 'package:intono_app/src/engine_api.dart';
-import 'package:intono_app/src/scales/grader.dart';
 import 'package:intono_app/src/scales/grading_config.dart';
 import 'package:intono_app/src/scales/scale.dart';
 import 'package:intono_app/src/scales/scale_run.dart';

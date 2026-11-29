@@ -78,7 +78,7 @@ class DebugFileProvider : ContentProvider() {
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
         val f = fileFor(uri) ?: return null
         val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-        val row = cols.map { c -> if (c == OpenableColumns.DISPLAY_NAME) f.name else if (c == OpenableColumns.SIZE) f.length() else null }
+        val row: List<Any?> = cols.map<String, Any?> { c -> if (c == OpenableColumns.DISPLAY_NAME) f.name else if (c == OpenableColumns.SIZE) f.length() else null }
         return MatrixCursor(cols).apply { addRow(row.toTypedArray()) }
     }
 
